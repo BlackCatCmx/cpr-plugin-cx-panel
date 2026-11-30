@@ -39,6 +39,7 @@ jobs:
           cargo fmt --check
           cargo test --locked
           cargo build --release --locked --target x86_64-unknown-linux-gnu
+          python tests/state_rpc.py target/x86_64-unknown-linux-gnu/release/cpr-plugin-cx-panel
       - name: Package for codex-proxy-rs v3.35.0
         run: |
           git clone --depth 1 --branch v3.35.0 https://github.com/zyycn/codex-proxy-rs.git temp/codex-proxy-rs

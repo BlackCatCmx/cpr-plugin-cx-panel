@@ -336,7 +336,7 @@ fn panel_response(
 }
 
 async fn load_order(host: &HostClient) -> Result<CardOrder, PluginFault> {
-    let result: StateGetResult = auth_call(
+    let result: StateGetResult = state_call(
         host,
         "host.state.get",
         &StateGetRequest {
@@ -359,7 +359,7 @@ async fn load_order(host: &HostClient) -> Result<CardOrder, PluginFault> {
 }
 
 async fn store_order(host: &HostClient, order: &CardOrder) -> Result<u64, PluginFault> {
-    let result: StatePutResult = auth_call(
+    let result: StatePutResult = state_call(
         host,
         "host.state.put",
         &StatePutRequest {
@@ -525,6 +525,22 @@ async fn auth_call<T: Serialize, R: DeserializeOwned>(
         .map_err(SessionError::into_plugin_fault)?;
     serde_json::from_slice(&reply.payload)
         .map_err(|_| PluginFault::new(ErrorCode::Fault, "invalid account response"))
+}
+
+async fn state_call<T: Serialize, R: DeserializeOwned>(
+    host: &HostClient,
+    method: &str,
+    request: &T,
+) -> Result<R, PluginFault> {
+    // 状态接口通过控制参数交换 JSON，与账号接口的二进制载荷合同不同
+    let params = serde_json::to_value(request)
+        .map_err(|_| PluginFault::new(ErrorCode::InvalidInput, "卡片排序请求编码失败"))?;
+    let reply = host
+        .call(method, params, Vec::new())
+        .await
+        .map_err(SessionError::into_plugin_fault)?;
+    serde_json::from_value(reply.result)
+        .map_err(|_| PluginFault::new(ErrorCode::Fault, "卡片排序响应解析失败"))
 }
 
 #[cfg(test)]

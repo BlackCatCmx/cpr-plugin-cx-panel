@@ -14,12 +14,13 @@
         <p id="summary">正在读取账号…</p>
         <button id="reload" type="button" aria-label="重新读取缓存" title="重新读取缓存">↻</button>
       </div>
+      <p id="order-status" class="order-status" role="status" aria-live="polite" hidden></p>
       <div id="error" role="alert" hidden></div>
       <div id="accounts" class="accounts"></div>
       <nav id="pagination" class="pagination" aria-label="账号分页" hidden>
-        <button id="previous" type="button">上一页</button>
+        <button id="previous" type="button" title="拖动时悬停可切到上一页">上一页</button>
         <span id="page-info"></span>
-        <button id="next" type="button">下一页</button>
+        <button id="next" type="button" title="拖动时悬停可切到下一页">下一页</button>
       </nav>
     </main>
   </body>

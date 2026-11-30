@@ -6,11 +6,17 @@ const paginationNode = document.querySelector('#pagination');
 const previousButton = document.querySelector('#previous');
 const nextButton = document.querySelector('#next');
 const pageInfoNode = document.querySelector('#page-info');
+const orderStatusNode = document.querySelector('#order-status');
 const pageSize = 30;
 let accounts = [];
 let page = 0;
 let loading = false;
 let reloadAfterLoad = false;
+let orderVersion = null;
+let savingOrder = false;
+let drag = null;
+let pageTurnTimer = null;
+let pageTurnButton = null;
 const busyAccounts = new Set();
 const actionErrors = new Map();
 
@@ -81,6 +87,8 @@ function renderWindow(windowData) {
 
 function renderAccount(account) {
   const card = element('article', `account${account.enabled ? '' : ' account-disabled'}`);
+  card.dataset.accountId = account.id;
+  if (drag?.active && drag.id === account.id) card.classList.add('account-dragging');
   const heading = element('div', 'heading');
   const plan = String(account.plan || '未知').trim();
   const lower = plan.toLowerCase();
@@ -95,6 +103,7 @@ function renderAccount(account) {
   flag.title = region;
   flag.width = 18;
   flag.height = 18;
+  flag.draggable = false;
   heading.append(flag);
   const title = element('span', 'account-name', account.email || account.name || account.id);
   title.title = account.email || account.name || account.id;
@@ -167,8 +176,146 @@ function renderPage() {
   nextButton.disabled = page >= pageCount - 1;
 }
 
+function clearPageTurn() {
+  window.clearTimeout(pageTurnTimer);
+  pageTurnTimer = null;
+  pageTurnButton?.classList.remove('page-hover');
+  pageTurnButton = null;
+}
+
+function clearDropTarget() {
+  accountsNode.querySelector('.drop-before, .drop-after')?.classList.remove('drop-before', 'drop-after');
+  if (drag) drag.targetId = null;
+}
+
+function updateDragTarget() {
+  const hit = document.elementFromPoint(drag.x, drag.y);
+  const button = hit?.closest('#previous, #next');
+  if (button !== pageTurnButton) {
+    clearPageTurn();
+    if (button && !button.disabled) {
+      pageTurnButton = button;
+      button.classList.add('page-hover');
+      pageTurnTimer = window.setTimeout(() => {
+        pageTurnTimer = null;
+        page += button === previousButton ? -1 : 1;
+        clearDropTarget();
+        renderPage();
+      }, 600);
+    }
+  }
+  clearDropTarget();
+  const card = hit?.closest('.account');
+  if (card && accountsNode.contains(card) && card.dataset.accountId !== drag.id) {
+    const bounds = card.getBoundingClientRect();
+    const columns = getComputedStyle(accountsNode).gridTemplateColumns.split(' ').length;
+    drag.after = columns > 1 ? drag.x > bounds.x + bounds.width / 2 : drag.y > bounds.y + bounds.height / 2;
+    drag.targetId = card.dataset.accountId;
+    card.classList.add(drag.after ? 'drop-after' : 'drop-before');
+  }
+}
+
+function startDrag(event) {
+  // 只从容器空白开始，文字、图标、额度条和按钮保留原本操作
+  if (event.button !== 0 || !event.isPrimary || event.pointerType === 'touch'
+    || loading || savingOrder || busyAccounts.size || drag
+    || !event.target.matches('.account, .heading, .expiry, .window, .window-line')) return;
+  const card = event.target.closest('.account');
+  if (!card) return;
+  // 圆角控件的透明角落会命中父容器，仍按控件完整矩形排除
+  if ([...card.querySelectorAll('button, span, img, .bar, .foot, .empty')].some((node) => {
+    const bounds = node.getBoundingClientRect();
+    return event.clientX >= bounds.left && event.clientX <= bounds.right
+      && event.clientY >= bounds.top && event.clientY <= bounds.bottom;
+  })) return;
+  drag = { id: card.dataset.accountId, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, active: false };
+  accountsNode.setPointerCapture(event.pointerId);
+  event.preventDefault();
+}
+
+function moveDrag(event) {
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  if (!drag.active) {
+    if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 6) return;
+    drag.active = true;
+    const account = accounts.find((item) => item.id === drag.id);
+    drag.preview = element('div', 'drag-preview', account.email || account.name || account.id);
+    drag.preview.setAttribute('aria-hidden', 'true');
+    document.body.append(drag.preview);
+    document.body.classList.add('sorting');
+    orderStatusNode.textContent = '拖到目标卡片前后排序，悬停上一页 / 下一页可跨页移动';
+    orderStatusNode.classList.remove('failed');
+    orderStatusNode.hidden = false;
+    renderPage();
+  }
+  drag.preview.style.transform = `translate(${drag.x + 12}px, ${drag.y + 12}px)`;
+  updateDragTarget();
+}
+
+function endDrag(event, cancelled = false) {
+  if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+  if (event && !cancelled && drag.active) {
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    updateDragTarget();
+  }
+  const finished = drag;
+  const targetId = !cancelled && finished.active ? finished.targetId : null;
+  clearPageTurn();
+  clearDropTarget();
+  drag = null;
+  if (accountsNode.hasPointerCapture(finished.pointerId)) accountsNode.releasePointerCapture(finished.pointerId);
+  finished.preview?.remove();
+  document.body.classList.remove('sorting');
+  orderStatusNode.hidden = true;
+  if (targetId) {
+    const original = accounts;
+    const moved = accounts.find((account) => account.id === finished.id);
+    const reordered = accounts.filter((account) => account.id !== finished.id);
+    const insertion = reordered.findIndex((account) => account.id === targetId) + (finished.after ? 1 : 0);
+    reordered.splice(insertion, 0, moved);
+    if (reordered.some((account, index) => account.id !== accounts[index].id)) {
+      accounts = reordered;
+      renderPage();
+      void saveOrder(original);
+      return;
+    }
+  }
+  renderPage();
+  if (reloadAfterLoad) { reloadAfterLoad = false; void refresh(); }
+}
+
+async function saveOrder(original) {
+  savingOrder = true;
+  reloadButton.disabled = true;
+  orderStatusNode.textContent = '正在保存排序…';
+  orderStatusNode.hidden = false;
+  try {
+    const reply = await window.codexProxyPlugin.request({
+      method: 'POST', path: 'api/order', contentType: 'application/json',
+      body: JSON.stringify({ accountIds: accounts.map((account) => account.id), version: orderVersion }),
+    });
+    const payload = JSON.parse(new TextDecoder().decode(reply.body));
+    if (reply.status !== 200) throw new Error(payload.error || `保存失败（${reply.status}）`);
+    orderVersion = payload.version;
+    orderStatusNode.textContent = '排序已保存';
+  } catch (error) {
+    accounts = original;
+    renderPage();
+    orderStatusNode.textContent = `排序保存失败：${error.message}`;
+    orderStatusNode.classList.add('failed');
+  } finally {
+    savingOrder = false;
+    reloadButton.disabled = false;
+    if (reloadAfterLoad) { reloadAfterLoad = false; void refresh(); }
+  }
+}
+
 async function refresh() {
   if (loading || document.hidden) return;
+  if (drag || savingOrder) { reloadAfterLoad = true; return; }
   loading = true;
   reloadButton.disabled = true;
   try {
@@ -176,6 +323,9 @@ async function refresh() {
     if (reply.status !== 200) throw new Error(`读取失败（${reply.status}）`);
     const payload = JSON.parse(new TextDecoder().decode(reply.body));
     accounts = payload.accounts;
+    orderVersion = payload.orderVersion;
+    const ids = new Set(accounts.map((account) => account.id));
+    for (const id of actionErrors.keys()) if (!ids.has(id)) actionErrors.delete(id);
     renderPage();
     summaryNode.textContent = `${accounts.length} 个账号 · 每 30 秒读取一次缓存`;
     errorNode.hidden = true;
@@ -197,9 +347,21 @@ function applyTheme() {
 }
 
 reloadButton.addEventListener('click', refresh);
+accountsNode.addEventListener('pointerdown', startDrag);
+accountsNode.addEventListener('pointermove', moveDrag);
+accountsNode.addEventListener('pointerup', endDrag);
+accountsNode.addEventListener('pointercancel', (event) => endDrag(event, true));
+accountsNode.addEventListener('lostpointercapture', (event) => endDrag(event, true));
+accountsNode.addEventListener('dragstart', (event) => event.preventDefault());
+window.addEventListener('keydown', (event) => { if (event.key === 'Escape') endDrag(null, true); });
+window.addEventListener('blur', () => endDrag(null, true));
+window.addEventListener('pagehide', () => endDrag(null, true));
 previousButton.addEventListener('click', () => { page--; renderPage(); });
 nextButton.addEventListener('click', () => { page++; renderPage(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) endDrag(null, true);
+  else refresh();
+});
 window.addEventListener('codex-proxy-themechange', applyTheme);
 applyTheme();
 refresh();

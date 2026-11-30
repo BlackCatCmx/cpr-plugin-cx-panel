@@ -10,6 +10,18 @@
   "main": "bin/plugin",
   "runtime": "trustedProcess",
   "contributes": { "management": { "version": 2 } },
+  "state": [{
+    "namespace": "card-order",
+    "schemaVersion": 1,
+    "schema": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "maximumRecords": 1,
+    "maximumBytes": 262144,
+    "maximumValueBytes": 262144
+  }],
   "resources": {
     "web/index.html": "text/html",
     "web/app.css": "text/css",

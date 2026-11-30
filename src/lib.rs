@@ -1,12 +1,15 @@
 //! Codex 账号额度、令牌到期时间与宿主管理操作
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
     call::{
         data::{QuotaFactsQuery, QuotaWindowFacts},
-        host::{AuthGetRequest, AuthListRequest, AuthListResult, AuthRuntimeAccount},
+        host::{
+            AuthGetRequest, AuthListRequest, AuthListResult, AuthRuntimeAccount, StateGetRequest,
+            StateGetResult, StatePutRequest, StatePutResult,
+        },
         management::{
             ManagementPage, ManagementRegistration, ManagementRequest, ManagementResource,
             ManagementResponse, ManagementRoute,
@@ -26,6 +29,13 @@ use serde_json::{Value, json};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AccountAction {
     account_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CardOrder {
+    account_ids: Vec<String>,
+    version: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -133,6 +143,7 @@ fn registration() -> ManagementRegistration {
             ("GET", "api/accounts"),
             ("POST", "api/refresh"),
             ("POST", "api/status"),
+            ("POST", "api/order"),
         ]
         .into_iter()
         .map(|(method, path)| ManagementRoute {
@@ -180,7 +191,49 @@ async fn handle(
     }
     let result = match (call.request.method.as_str(), call.request.path.as_str()) {
         ("GET", "api/accounts") if call.payload.is_empty() => {
-            json!({ "accounts": load_accounts(&call.host).await? })
+            let mut order = load_order(&call.host).await?;
+            let mut accounts = load_accounts(&call.host).await?;
+            let ids: HashSet<_> = accounts.iter().map(|account| account.id.as_str()).collect();
+            let previous_len = order.account_ids.len();
+            order.account_ids.retain(|id| ids.contains(id.as_str()));
+            if order.account_ids.len() != previous_len {
+                order.version = Some(store_order(&call.host, &order).await?);
+            }
+            let positions: HashMap<_, _> = order
+                .account_ids
+                .iter()
+                .enumerate()
+                .map(|(position, id)| (id.as_str(), position))
+                .collect();
+            accounts.sort_by_key(|account| {
+                positions
+                    .get(account.id.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
+            json!({ "accounts": accounts, "orderVersion": order.version })
+        }
+        ("POST", "api/order")
+            if call.request.content_type.as_deref() == Some("application/json") =>
+        {
+            let order: CardOrder = serde_json::from_slice(&call.payload)
+                .map_err(|_| PluginFault::new(ErrorCode::InvalidInput, "卡片顺序格式无效"))?;
+            let accounts = list_codex_accounts(&call.host).await?;
+            let ids: HashSet<_> = accounts
+                .iter()
+                .map(|account| account.account_id.as_str())
+                .collect();
+            validate_order(&order.account_ids, &ids)?;
+            match store_order(&call.host, &order).await {
+                Ok(version) => json!({ "version": version }),
+                Err(error) if error.code == ErrorCode::Conflict => {
+                    return panel_response(
+                        409,
+                        json!({"error": "排序已在其他页面更新，请重新读取后再拖动"}),
+                    );
+                }
+                Err(error) => return Err(error),
+            }
         }
         ("POST", "api/refresh" | "api/status")
             if call.request.content_type.as_deref() == Some("application/json") =>
@@ -265,6 +318,13 @@ async fn handle(
     } else {
         200
     };
+    panel_response(status, result)
+}
+
+fn panel_response(
+    status: u16,
+    result: Value,
+) -> Result<TypedReply<ManagementResponse>, PluginFault> {
     let payload = serde_json::to_vec(&result)
         .map_err(|_| PluginFault::new(ErrorCode::Fault, "panel response failed"))?;
     Ok(TypedReply::new(ManagementResponse {
@@ -275,7 +335,58 @@ async fn handle(
     .with_payload(payload))
 }
 
-async fn load_accounts(host: &HostClient) -> Result<Vec<AccountView>, PluginFault> {
+async fn load_order(host: &HostClient) -> Result<CardOrder, PluginFault> {
+    let result: StateGetResult = auth_call(
+        host,
+        "host.state.get",
+        &StateGetRequest {
+            namespace: "card-order".into(),
+            key: "accounts".into(),
+        },
+    )
+    .await?;
+    match result.record {
+        Some(record) => Ok(CardOrder {
+            account_ids: serde_json::from_value(record.value)
+                .map_err(|_| PluginFault::new(ErrorCode::Fault, "已保存的卡片顺序格式无效"))?,
+            version: Some(record.version),
+        }),
+        None => Ok(CardOrder {
+            account_ids: Vec::new(),
+            version: None,
+        }),
+    }
+}
+
+async fn store_order(host: &HostClient, order: &CardOrder) -> Result<u64, PluginFault> {
+    let result: StatePutResult = auth_call(
+        host,
+        "host.state.put",
+        &StatePutRequest {
+            namespace: "card-order".into(),
+            key: "accounts".into(),
+            value: json!(order.account_ids),
+            expected_version: order.version,
+        },
+    )
+    .await?;
+    Ok(result.version)
+}
+
+fn validate_order(order: &[String], accounts: &HashSet<&str>) -> Result<(), PluginFault> {
+    let mut seen = HashSet::new();
+    for id in order {
+        if !accounts.contains(id.as_str()) || !seen.insert(id) {
+            return Err(PluginFault::new(
+                ErrorCode::InvalidInput,
+                "排序包含重复或已删除的账号，请重新读取",
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn list_codex_accounts(host: &HostClient) -> Result<Vec<AuthRuntimeAccount>, PluginFault> {
     let mut cursor = None;
     let mut output = Vec::new();
     loop {
@@ -291,13 +402,21 @@ async fn load_accounts(host: &HostClient) -> Result<Vec<AccountView>, PluginFaul
         .await?;
         for account in page.accounts {
             if account.authentication_kind == "oauth" {
-                output.push(load_account(host, account).await);
+                output.push(account);
             }
         }
         cursor = page.next_cursor;
         if cursor.is_none() {
             break;
         }
+    }
+    Ok(output)
+}
+
+async fn load_accounts(host: &HostClient) -> Result<Vec<AccountView>, PluginFault> {
+    let mut output = Vec::new();
+    for account in list_codex_accounts(host).await? {
+        output.push(load_account(host, account).await);
     }
     if !output.is_empty() {
         let accounts: Vec<AccountProxy> =
@@ -414,7 +533,16 @@ mod tests {
 
     #[test]
     fn manifest_registers_management_page() {
-        assert!(plugin().is_ok());
+        plugin().unwrap();
+    }
+
+    #[test]
+    fn order_accepts_current_accounts_and_rejects_deleted_or_duplicate_ids() {
+        let accounts = HashSet::from(["a", "b"]);
+        assert!(validate_order(&["b".into(), "a".into()], &accounts).is_ok());
+        assert!(validate_order(&[], &accounts).is_ok());
+        assert!(validate_order(&["a".into(), "a".into()], &accounts).is_err());
+        assert!(validate_order(&["deleted".into()], &accounts).is_err());
     }
 
     #[test]

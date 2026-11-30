@@ -33,13 +33,12 @@ button { font: inherit; cursor: pointer; }
 #error { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; color: var(--red); background: color-mix(in srgb, var(--red) 12%, var(--card)); }
 .accounts { display: grid; grid-template-columns: repeat(auto-fill, minmax(0, 430px)); grid-auto-rows: 1fr; gap: 14px; }
 .account { min-width: 0; padding: 11px; border: 1px solid color-mix(in srgb, var(--text) 18%, var(--line)); border-radius: 14px; background: var(--card); box-shadow: 0 2px 9px var(--card-shadow); }
-.account, .heading, .expiry, .window, .window-line { cursor: grab; }
+.account, .heading, .expiry, .window, .window-line { cursor: pointer; }
 .account span, .country-flag, .bar, .foot, .empty { cursor: auto; }
 .account-dragging { opacity: .4; }
-.account.drop-before { box-shadow: 0 -4px 0 var(--green); }
-.account.drop-after { box-shadow: 0 4px 0 var(--green); }
+.drop-marker { position: fixed; z-index: 9; border-radius: 2px; background: var(--green); pointer-events: none; }
 .drag-preview { position: fixed; z-index: 10; top: 0; left: 0; max-width: 300px; padding: 8px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--green); border-radius: 9px; background: var(--card); color: var(--text); box-shadow: 0 2px 9px var(--card-shadow); pointer-events: none; }
-.sorting, .sorting * { cursor: grabbing !important; user-select: none; }
+.sorting, .sorting * { cursor: pointer !important; user-select: none; }
 .order-status { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
 .order-status.failed { color: var(--red); }
 .pagination button.page-hover { border-color: var(--green); color: var(--green); }

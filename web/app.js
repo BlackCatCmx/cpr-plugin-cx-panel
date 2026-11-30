@@ -184,8 +184,10 @@ function clearPageTurn() {
 }
 
 function clearDropTarget() {
-  accountsNode.querySelector('.drop-before, .drop-after')?.classList.remove('drop-before', 'drop-after');
-  if (drag) drag.targetId = null;
+  if (drag?.active) {
+    drag.targetId = null;
+    drag.marker.hidden = true;
+  }
 }
 
 function updateDragTarget() {
@@ -205,13 +207,34 @@ function updateDragTarget() {
     }
   }
   clearDropTarget();
-  const card = hit?.closest('.account');
+  let card = hit?.closest('.account');
+  // 网格间隙命中容器，按最近卡片确定插入位置
+  if (hit === accountsNode) {
+    let nearest = Infinity;
+    for (const candidate of accountsNode.children) {
+      const bounds = candidate.getBoundingClientRect();
+      const distance = Math.max(bounds.left - drag.x, 0, drag.x - bounds.right) ** 2
+        + Math.max(bounds.top - drag.y, 0, drag.y - bounds.bottom) ** 2;
+      if (distance < nearest) {
+        nearest = distance;
+        card = candidate;
+      }
+    }
+  }
   if (card && accountsNode.contains(card) && card.dataset.accountId !== drag.id) {
     const bounds = card.getBoundingClientRect();
-    const columns = getComputedStyle(accountsNode).gridTemplateColumns.split(' ').length;
-    drag.after = columns > 1 ? drag.x > bounds.x + bounds.width / 2 : drag.y > bounds.y + bounds.height / 2;
+    const layout = getComputedStyle(accountsNode);
+    const horizontal = layout.gridTemplateColumns.split(' ').length > 1;
+    drag.after = horizontal ? drag.x > bounds.x + bounds.width / 2 : drag.y > bounds.y + bounds.height / 2;
     drag.targetId = card.dataset.accountId;
-    card.classList.add(drag.after ? 'drop-after' : 'drop-before');
+    const gap = parseFloat(horizontal ? layout.columnGap : layout.rowGap);
+    const edge = horizontal ? (drag.after ? bounds.right : bounds.left) : (drag.after ? bounds.bottom : bounds.top);
+    const position = edge + (drag.after ? gap / 2 : -gap / 2);
+    drag.marker.style.left = `${horizontal ? Math.max(0, Math.min(document.documentElement.clientWidth - 3, position - 1.5)) : bounds.left}px`;
+    drag.marker.style.top = `${horizontal ? bounds.top : position - 1.5}px`;
+    drag.marker.style.width = `${horizontal ? 3 : bounds.width}px`;
+    drag.marker.style.height = `${horizontal ? bounds.height : 3}px`;
+    drag.marker.hidden = false;
   }
 }
 
@@ -243,7 +266,10 @@ function moveDrag(event) {
     const account = accounts.find((item) => item.id === drag.id);
     drag.preview = element('div', 'drag-preview', account.email || account.name || account.id);
     drag.preview.setAttribute('aria-hidden', 'true');
-    document.body.append(drag.preview);
+    drag.marker = element('div', 'drop-marker');
+    drag.marker.hidden = true;
+    drag.marker.setAttribute('aria-hidden', 'true');
+    document.body.append(drag.preview, drag.marker);
     document.body.classList.add('sorting');
     orderStatusNode.textContent = '拖到目标卡片前后排序，悬停上一页 / 下一页可跨页移动';
     orderStatusNode.classList.remove('failed');
@@ -268,6 +294,7 @@ function endDrag(event, cancelled = false) {
   drag = null;
   if (accountsNode.hasPointerCapture(finished.pointerId)) accountsNode.releasePointerCapture(finished.pointerId);
   finished.preview?.remove();
+  finished.marker?.remove();
   document.body.classList.remove('sorting');
   orderStatusNode.hidden = true;
   if (targetId) {
@@ -356,6 +383,8 @@ accountsNode.addEventListener('dragstart', (event) => event.preventDefault());
 window.addEventListener('keydown', (event) => { if (event.key === 'Escape') endDrag(null, true); });
 window.addEventListener('blur', () => endDrag(null, true));
 window.addEventListener('pagehide', () => endDrag(null, true));
+document.addEventListener('scroll', () => { if (drag?.active) updateDragTarget(); }, true);
+window.addEventListener('resize', () => { if (drag?.active) updateDragTarget(); });
 previousButton.addEventListener('click', () => { page--; renderPage(); });
 nextButton.addEventListener('click', () => { page++; renderPage(); });
 document.addEventListener('visibilitychange', () => {
